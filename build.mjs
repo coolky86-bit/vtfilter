@@ -20,7 +20,7 @@ const PAGES_ROOT = process.env.PAGES_URL || "https://coolky86-bit.github.io/vtfi
 const PAGES = SUB ? `${PAGES_ROOT}/${SUB}` : PAGES_ROOT;
 const TAGS = process.env.TAGS !== "0";
 const TOPS = SUB ? [] : (process.env.VTF_TOPS || "2459,2460,1835,2422,2421,2140,2175,2141,2134").split(",");
-const FULL_EVERY_H = 24, NEW_LIMIT = 150; // 새 상품은 한 번에 150개까지만 물어봄(약 2.5분), 나머지는 다음 실행
+const FULL_EVERY_H = 24, NEW_LIMIT = 150; // 새 상품이 150개까지면 하나씩 물어봄(약 2.5분), 더 많으면 소분류 소속을 통째로 다시 읽음(12/02)
 const UA = { "user-agent": "vtfilter-index/2.1 (+https://github.com/coolky86-bit/vtfilter)" };
 const log = (...a) => {
   const line = [new Date().toISOString().slice(11, 19), ...a.map((x) => (typeof x === "string" ? x : JSON.stringify(x)))].join(" ");
@@ -123,37 +123,52 @@ for (const c of TOP_LIST) {
 }
 if (master.size < 1000) throw new Error("상품이 너무 적음(" + master.size + ") — 쇼핑몰 응답 이상, 올리지 않음");
 
-if (full) {
+// 소분류 소속 다시 만들기: 카페24 앱(1초에 1번, 30분 넘게 걸림) 대신 쇼핑몰 자료 파일로 분류마다 읽음(2~3분)
+async function leafMembers() {
   const hasKid = new Set(cats.map((c) => c.parent_category_no));
-  // 소분류 소속은 카페24 앱(1초에 1번, 30분 넘게 걸림) 대신 쇼핑몰 자료 파일로 분류마다 읽음
   const leaves = cats.filter((c) => visible.has(c.category_no) && !hasKid.has(c.category_no) && !TOP_LIST.includes(String(c.category_no)));
+  const out = {};
   let li = 0, failed = 0;
   async function leafWorker() {
     while (li < leaves.length) {
       const c = leaves[li++];
       try {
         const list = await crawlTop(c.category_no);
-        if (list.length) member[c.category_no] = list.map((it) => it.n);
-      } catch (e) { failed++; log("소분류 못 읽음", c.category_no); }
+        if (list.length) out[c.category_no] = list.map((it) => it.n);
+      } catch (e) {
+        failed++; log("소분류 못 읽음", c.category_no);
+        // 12/02: 못 읽은 소분류는 비우지 않고 지난 결과를 그대로 둠
+        if (prev && prev.member && prev.member[c.category_no]) out[c.category_no] = prev.member[c.category_no];
+      }
     }
   }
   await Promise.all(Array.from({ length: 2 }, leafWorker));
-  log("소분류 소속", Object.keys(member).length, "못 읽음", failed);
+  log("소분류 소속", Object.keys(out).length, "못 읽음", failed);
+  return out;
+}
+if (full) {
+  member = await leafMembers();
   if (prev && prev.tags) tags = prev.tags; // 태그는 아래에서 이어 받기 (한 번에 다 받으면 너무 오래 걸림)
   tFull = new Date().toISOString();
 } else {
   member = prev.member; tags = prev.tags; tFull = prev.t_full;
-  // 새로 올라온 상품만 소분류·태그 물어보기
   const known = new Set(prev.known || []);
-  const fresh = [...master.keys()].filter((n) => !known.has(n)).slice(0, NEW_LIMIT);
-  const leafSet = new Set(Object.keys(member).map(Number));
-  for (const n of fresh) {
-    const j = await api(`/products/${n}?fields=product_no,category${TAGS ? ",product_tag" : ""}`);
-    const p = j && j.product; if (!p) continue;
-    if (TAGS && p.product_tag && p.product_tag.length) tags[n] = p.product_tag.join(",");
-    for (const c of p.category || []) { const k = c.category_no; if (!member[k]) member[k] = []; if (!member[k].includes(n)) member[k].unshift(n); leafSet.add(k); }
+  const freshAll = [...master.keys()].filter((n) => !known.has(n));
+  if (freshAll.length > NEW_LIMIT) {
+    // 12/02: 새 상품이 한꺼번에 많이(150개 넘게) 올라오면 하나씩 묻지 않고 소분류 소속을 통째로 다시 읽음.
+    //   전에는 앞의 150개만 묻고 나머지도 '아는 상품'으로 적어서, 다음 전체 실행(하루 1번)까지 중분류·소분류 목록에서 빠졌음(12/02 4,301개 진열 때 발견)
+    log("새 상품 많음", freshAll.length, "→ 소분류 소속 다시 읽기");
+    member = await leafMembers();
+  } else {
+    // 새로 올라온 상품만 소분류·태그 물어보기
+    for (const n of freshAll) {
+      const j = await api(`/products/${n}?fields=product_no,category${TAGS ? ",product_tag" : ""}`);
+      const p = j && j.product; if (!p) continue;
+      if (TAGS && p.product_tag && p.product_tag.length) tags[n] = p.product_tag.join(",");
+      for (const c of p.category || []) { const k = c.category_no; if (!member[k]) member[k] = []; if (!member[k].includes(n)) member[k].unshift(n); }
+    }
+    log("새 상품", freshAll.length, "API", calls);
   }
-  log("새 상품", fresh.length, "API", calls);
 }
 
 // 태그 이어 받기: 실행마다 정해진 시간만(전체 8분·빠른 3분) 받고, 어디까지 받았는지(tag_since) 저장해 다음 실행이 이어 받음
