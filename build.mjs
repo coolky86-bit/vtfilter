@@ -231,6 +231,22 @@ for (const no of new Set([...cats.filter((c) => visible.has(c.category_no)).map(
   const body = JSON.stringify({ v: 1, t: stamp, c: +no, total: items.length, img: SITE + IMG, items });
   await fs.writeFile(`${OUT}/c/${no}.json`, body); files++; bytes += body.length;
 }
+// 12/05 분류 필터(톡 복사본 스킨70에서 시험): 분류마다 속한 상품 번호만 담은 작은 파일 k.json 을 새로 만듦.
+//   대표 필터가 읽는 c/·state·status 파일은 그대로. 이 파일을 못 만들어도 다른 파일은 그대로 올라감.
+//   m = { 분류 번호: 상품 번호를 작은 순으로 앞 번호와의 차이(36진수)를 쉼표로 이은 글 } — 소분류 전부 + 아래 분류가 없는 대분류(MD추천·블랑켓 등)
+try {
+  const enc = (list) => {
+    const a = [...new Set(list)].filter((n) => master.has(n)).sort((x, y) => x - y);
+    let p = 0;
+    return a.map((n) => { const d = (n - p).toString(36); p = n; return d; }).join(",");
+  };
+  const km = {};
+  for (const [no, list] of Object.entries(member || {})) if (visible.has(+no) && Array.isArray(list)) { const s = enc(list); if (s) km[no] = s; }
+  for (const no of TOP_LIST) if (!(kids[+no] || []).length && order[no]) { const s = enc(order[no]); if (s) km[no] = s; }
+  const kb = JSON.stringify({ v: 1, t: stamp, m: km });
+  await fs.writeFile(`${OUT}/k.json`, kb);
+  log("분류 소속 파일", Object.keys(km).length, Math.round(kb.length / 1024) + "KB");
+} catch (e) { log("분류 소속 파일 못 만듦", String(e && e.message || e)); }
 // 다음 실행이 쓸 상태 (안 쓰는 상품 태그는 정리)
 const live = new Set(master.keys());
 for (const k of Object.keys(tags)) if (!live.has(+k)) delete tags[k];
