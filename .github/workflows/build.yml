@@ -1,5 +1,7 @@
 # 빈티지톡 상품필터: 15분마다 분류별 상품 목록 파일을 만들어 GitHub Pages에 올립니다.
 # 보통은 2~3분(바뀐 것만), 하루 1번은 전체 다시 받기(약 15분). 비밀값 없음.
+# 1/2: GitHub가 15분 예약을 미뤄 실제로는 하루 3~4번(평균 5시간마다)만 돌았음 → 맨 끝 「다음 실행 부르기」가 시작 15분 뒤 다음 실행을 스스로 부름.
+#      예약(*/15)은 줄이 끊겼을 때 다시 살리는 용도로 남김. 멈추려면 Actions에서 도는 실행을 [Cancel] 하면 그 줄은 끝남(예약은 계속).
 # 11/23: 플러스(plus/)·오케이(ok/)도 같은 실행에서 만듦 — 사이트는 통째로 올라가서 세 가게를 한 번에 만들어야 서로 안 지워짐.
 #        플러스·오케이가 실패해도 톡은 올라가게(continue-on-error). 둘은 '빈티지 쇼핑몰 자동화' 앱 번호로 분류를 읽고 태그는 안 받음.
 name: build-index
@@ -16,6 +18,7 @@ permissions:
   contents: write
   pages: write
   id-token: write
+  actions: write
 concurrency:
   group: pages
   cancel-in-progress: false
@@ -24,6 +27,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
+      - name: 시작 시각 적기
+        run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -72,3 +77,17 @@ jobs:
           git add last_full.txt
           git commit -m "전체 실행 기록" || exit 0
           git push
+      # 1/2: 다음 실행을 스스로 부름(시작 15분 뒤). 취소한 실행은 안 부름. 이미 기다리거나 도는 다른 실행이 있으면 안 부름(줄이 둘로 늘지 않게).
+      - name: 다음 실행 부르기
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          w=$(( ${T0:-0} + 900 - $(date +%s) ))
+          if [ "$w" -gt 0 ] && [ "$w" -le 900 ]; then echo "${w}초 기다림"; sleep "$w"; fi
+          n=$(gh run list -w build.yml -L 20 --json databaseId,status -q '[.[] | select(.databaseId != ${{ github.run_id }}) | select(.status != "completed")] | length')
+          echo "기다리거나 도는 다른 실행: $n"
+          if [ "$n" != "0" ]; then echo "이미 있음 → 안 부름"; exit 0; fi
+          gh workflow run build.yml -f full=0
+          echo "다음 실행 부름"
